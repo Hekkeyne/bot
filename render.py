@@ -200,37 +200,61 @@ def decorate_background(image, mode, snow):
         alpha = rng.randrange(50, 170) if mode == "dark" else rng.randrange(25, 80)
         draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=base + (alpha,))
     return blend_overlay(image, overlay)
-def decorate_foreground(image, mode, snow_edges, garland):
-    if not snow_edges and not garland:
-        return image
-    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    width, height = image.size
-    if snow_edges:
-        base = (255, 255, 255) if mode == "dark" else (15, 23, 42)
-        band = max(10, min(width, height) // 90)
-        for index in range(band):
-            alpha = int(70 * (1 - index / band)) if mode == "dark" else int(35 * (1 - index / band))
-            if alpha <= 0:
-                continue
-            draw.rectangle([index, index, width - 1 - index, height - 1 - index],
-                           outline=base + (alpha,), width=1)
-    if garland:
-        colors = [(255, 59, 48), (59, 130, 246), (250, 204, 21), (34, 197, 94)]
-        margin = max(48, width // 36)
-        top = max(16, height // 80)
-        steps = 28
-        points = []
-        for index in range(steps + 1):
-            x = margin + (width - margin * 2) * index / steps
-            y = top + 10 * math.sin(index / steps * math.pi * 2)
-            points.append((x, y))
-        draw.line(points, fill=(120, 120, 120, 110), width=2, joint="curve")
-        radius = max(4, width // 320)
-        for index in range(1, steps):
-            x, y = points[index]
-            draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=colors[index % len(colors)])
-    return blend_overlay(image, overlay)
+def rounded_rect_points(left, top, right, bottom, radius, step):
+    points = []
+    def line(x1, y1, x2, y2):
+        length = math.hypot(x2 - x1, y2 - y1)
+        count = max(1, int(length / step))
+        for index in range(count):
+            t = index / count
+            points.append((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t))
+    def arc(cx, cy, start, end):
+        length = abs(end - start) * radius
+        count = max(1, int(length / step))
+        for index in range(count):
+            angle = start + (end - start) * index / count
+            points.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+    line(left + radius, top, right - radius, top)
+    arc(right - radius, top + radius, -math.pi / 2, 0)
+    line(right, top + radius, right, bottom - radius)
+    arc(right - radius, bottom - radius, 0, math.pi / 2)
+    line(right - radius, bottom, left + radius, bottom)
+    arc(left + radius, bottom - radius, math.pi / 2, math.pi)
+    line(left, bottom - radius, left, top + radius)
+    arc(left + radius, top + radius, math.pi, math.pi * 1.5)
+    return points
+def draw_snow_cap(image, x, y, width, height, th, mode):
+    radius = int(th.get("radius") or 0)
+    left = x + radius
+    right = x + width - radius
+    if right <= left:
+        return
+    cap = max(6, min(14, height // 10))
+    snow_color = (226, 232, 240) if mode == "dark" else (0, 0, 0)
+    steps = max(12, int(width // 42))
+    points = [(left, y + 1), (right, y + 1)]
+    for index in range(steps, -1, -1):
+        px = left + (right - left) * index / steps
+        py = y + 2 + cap * (0.35 + 0.65 * abs(math.sin(index * 1.9)))
+        points.append((px, py))
+    mask = Image.new("L", image.size, 0)
+    ImageDraw.Draw(mask).polygon(points, fill=128)
+    image.paste(snow_color, (0, 0), mask)
+def draw_card_garland(draw, x, y, width, height, th, mode):
+    radius = int(th.get("radius") or 0) + 4
+    left = x - 4
+    top = y - 4
+    right = x + width + 4
+    bottom = y + height + 4
+    wire = "#aa9d85" if mode == "dark" else "#4e4230"
+    draw.rounded_rectangle([left, top, right, bottom], radius=radius, outline=wire, width=1)
+    colors = [(255, 59, 48), (59, 130, 246), (250, 204, 21), (34, 197, 94)]
+    step = max(50, min(90, width // 14))
+    points = rounded_rect_points(left, top, right, bottom, radius, step)
+    bulb = 5 if width > 900 else 4
+    for index, (px, py) in enumerate(points):
+        color = colors[index % len(colors)]
+        draw.ellipse([px - bulb, py - bulb, px + bulb, py + bulb], fill=color)
 @lru_cache(maxsize=64)
 def font(size, bold=False):
     path = FONT_BOLD if bold else FONT_REGULAR
@@ -301,7 +325,7 @@ def qr_image(url, size, color):
     qr.make(fit=True)
     image = qr.make_image(fill_color=color, back_color="#ffffff").convert("RGB")
     return image.resize((size, size), Image.NEAREST)
-def card(draw, x, y, width, height, th, image=None):
+def card(draw, x, y, width, height, th, image=None, mode="light", snow_edges=False, garland=False):
     radius = int(th.get("radius") or 0)
     if th.get("shadow", True):
         draw.rounded_rectangle([x + 4, y + 4, x + width + 4, y + height + 4], radius=radius, fill=th["edge"])
@@ -318,6 +342,10 @@ def card(draw, x, y, width, height, th, image=None):
             ImageDraw.Draw(mask).rounded_rectangle([0, 0, box_width, box_height], radius=radius, fill=255)
             image.paste(fitted, (int(round(x)), int(round(y))), mask)
             draw.rounded_rectangle([x, y, x + width, y + height], radius=radius, outline=th["line"], width=2)
+    if snow_edges:
+        draw_snow_cap(image, x, y, width, height, th, mode)
+    if garland:
+        draw_card_garland(draw, x, y, width, height, th, mode)
 def draw_text(draw, x, y, text, face, color):
     draw.text((x, y), str(text or ""), font=face, fill=color, anchor="lt")
 def teachers_of(item):
@@ -528,20 +556,20 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
     draw.line([pad, y + 52, width - pad, y + 52], fill=th["line"], width=2)
     y += 68
     if view["removed"]:
-        card(draw, pad, y, inner, 64, th, image)
+        card(draw, pad, y, inner, 64, th, image, mode, snow_edges, garland)
         draw_text(draw, pad + 28, y + 18, "лент нет", font(26), th["muted"])
         y += 84
         if view["comment"]:
             y = draw_comment(view["comment"], pad + 28, y) + 20
     elif not slots:
-        card(draw, pad, y, inner, 64, th, image)
+        card(draw, pad, y, inner, 64, th, image, mode, snow_edges, garland)
         draw_text(draw, pad + 28, y + 18, "нет лент", font(26), th["muted"])
         y += 84
     else:
         for time_slot, entries in slots:
             right = sum(entry_height(entry) + 12 for entry in entries)
             card_height = max(44, right) + 44
-            card(draw, pad, y, inner, card_height, th, image)
+            card(draw, pad, y, inner, card_height, th, image, mode, snow_edges, garland)
             parts = str(time_slot or "").split("-")
             draw_text(draw, pad + 28, y + 24, parts[0] if parts else "", font(24, True), th["muted"])
             draw_text(draw, pad + 28, y + 54, parts[1] if len(parts) > 1 else "", font(22), th["muted"])
@@ -553,7 +581,6 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
             y = draw_comment(view["comment"], pad + 28, y + 8) + 20
         y += 8
     draw_text(draw, pad, footer_top, "hekkeyne.ru/timetable", font(22), th["muted"])
-    image = decorate_foreground(image, mode, snow_edges, garland)
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
@@ -701,20 +728,20 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         return draw_comment(entry.get("comment"), x, py)
     def day_height(day):
         view = ac.day_view(schedule, day, kind)
-        height = 38
+        height = 76
         if view["removed"]:
-            return height + 26 + comment_height(view["comment"])
+            return height + 26 + comment_height(view["comment"]) + 4
         slots = ac.slots(view)
         if not slots:
-            return height + 26 + (comment_height(view["comment"]) if view["comment"] else 0)
+            return height + 26 + (comment_height(view["comment"]) if view["comment"] else 0) + 4
         for _, entries in slots:
-            height += 13 + sum(entry_height(entry) for entry in entries) + 2
+            height += 26 + sum(entry_height(entry) for entry in entries) + 4
         if view["comment"]:
-            height += comment_height(view["comment"])
+            height += comment_height(view["comment"]) + 2
         return height + 8
     def draw_day(day, x, y, card_width, card_height):
         view = ac.day_view(schedule, day, kind)
-        card(draw, x, y, card_width, card_height, th, image)
+        card(draw, x, y, card_width, card_height, th, image, mode, snow_edges, garland)
         draw.rounded_rectangle([x + 20, y + 20, x + card_width - 20, y + 64],
                                radius=int(th.get("radius") or 0), fill=th["ink"])
         day_name = ss.WEEKDAYS_RU[ss.WEEKDAYS[day.weekday()]]
@@ -763,7 +790,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         draw_day(day, pad + index * (col_width + gap), grid_top + row_one_height + gap, col_width, row_two_height)
     draw_day(sunday, pad + 3 * (col_width + gap), grid_top, col_width, grid_height)
     draw_text(draw, pad, footer_top, "hekkeyne.ru/timetable", font(22), th["muted"])
-    image = decorate_foreground(image, mode, snow_edges, garland)
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
