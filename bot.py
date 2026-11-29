@@ -33,6 +33,7 @@ MODES = {"light": "светлая", "dark": "тёмная"}
 PENDING_GROUP = {}
 PENDING_QR = {}
 AUTO_WAKE = None
+AUTO_TASK = None
 def wake_auto():
     if AUTO_WAKE is not None:
         AUTO_WAKE.set()
@@ -1477,14 +1478,16 @@ def publish_trigger(schedule, day):
     hour, minute = end
     return (KRASNOYARSK_TZ.localize(datetime.datetime.combine(day, datetime.time(hour, minute)))
             + datetime.timedelta(minutes=PUBLISH_DELAY_MINUTES))
-async def auto_send_pass(app: Application):
+async def auto_send_pass(app: Application, force=False):
     now = datetime.datetime.now(KRASNOYARSK_TZ)
     today = now.date()
     tomorrow = today + datetime.timedelta(days=1)
     manager = DatabaseManager()
     subs = manager.get_auto_subscriptions()
     if not subs:
-        return None
+        return None, False
+    if force:
+        logging.info("Автоотправка: проверка после запуска")
     next_at = None
     retry_at = None
     for sub in subs:
@@ -1495,23 +1498,23 @@ async def auto_send_pass(app: Application):
         target = tomorrow.isoformat()
         if not manager.was_sent(sub["chat_id"], sub.get("thread_id"), target):
             trigger = publish_trigger(schedule, today)
-            if trigger and now >= trigger:
-                if now - trigger <= STALE_PUBLISH_LIMIT:
-                    try:
-                        await send_schedule_to(app.bot, sub, schedule, tomorrow)
-                        manager.mark_sent(sub["chat_id"], sub.get("thread_id"), target)
-                        thread_info = " (топик %s)" % sub["thread_id"] if sub.get("thread_id") else ""
-                        logging.info("Автоотправка: отправлено в чат %s%s", sub["chat_id"], thread_info)
-                    except Forbidden:
-                        logging.warning("Автоотправка: бот заблокирован в чате %s, выключаем", sub["chat_id"])
-                        manager.set_auto(sub["chat_id"], sub.get("thread_id"), False)
-                    except BadRequest as e:
-                        logging.warning("Автоотправка: ошибка отправки в чат %s: %s", sub["chat_id"], e)
-                        retry_at = now + datetime.timedelta(minutes=5)
-                    except Exception as e:
-                        logging.error("Автоотправка: неожиданная ошибка %s: %s", type(e).__name__, e)
-                        retry_at = now + datetime.timedelta(minutes=5)
-                    await asyncio.sleep(1)
+            ready = force or (trigger and now >= trigger and now - trigger <= STALE_PUBLISH_LIMIT)
+            if ready:
+                try:
+                    await send_schedule_to(app.bot, sub, schedule, tomorrow)
+                    manager.mark_sent(sub["chat_id"], sub.get("thread_id"), target)
+                    thread_info = " (топик %s)" % sub["thread_id"] if sub.get("thread_id") else ""
+                    logging.info("Автоотправка: отправлено в чат %s%s", sub["chat_id"], thread_info)
+                except Forbidden:
+                    logging.warning("Автоотправка: бот заблокирован в чате %s, выключаем", sub["chat_id"])
+                    manager.set_auto(sub["chat_id"], sub.get("thread_id"), False)
+                except BadRequest as e:
+                    logging.warning("Автоотправка: ошибка отправки в чат %s: %s", sub["chat_id"], e)
+                    retry_at = now + datetime.timedelta(minutes=5)
+                except Exception as e:
+                    logging.error("Автоотправка: неожиданная ошибка %s: %s", type(e).__name__, e)
+                    retry_at = now + datetime.timedelta(minutes=5)
+                await asyncio.sleep(1)
             elif trigger:
                 next_at = trigger if next_at is None else min(next_at, trigger)
         future = publish_trigger(schedule, tomorrow)
@@ -1519,11 +1522,14 @@ async def auto_send_pass(app: Application):
             next_at = future if next_at is None else min(next_at, future)
     if retry_at:
         next_at = retry_at if next_at is None else min(next_at, retry_at)
-    return next_at
+    return next_at, retry_at is not None
 async def auto_send_loop(application: Application):
+    force = True
     while True:
         try:
-            next_at = await auto_send_pass(application)
+            next_at, retry = await auto_send_pass(application, force)
+            if not retry:
+                force = False
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -1548,9 +1554,9 @@ async def auto_send_loop(application: Application):
         if AUTO_WAKE is not None:
             AUTO_WAKE.clear()
 async def post_init(application: Application):
-    global AUTO_WAKE
+    global AUTO_WAKE, AUTO_TASK
     AUTO_WAKE = asyncio.Event()
-    asyncio.create_task(auto_send_loop(application))
+    AUTO_TASK = asyncio.create_task(auto_send_loop(application))
     logging.info("Циклы автоотправки запущены")
     threading.Thread(target=warm_up, daemon=True).start()
 def warm_up():
