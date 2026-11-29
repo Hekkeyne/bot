@@ -25,7 +25,6 @@ FOOTER_LINK = ("\n\n<a href=\"" + SITE_URL + "\">Полное расписани
                "\n<a href=\"" + TIMETABLE_URL + "\">Полное расписание Паллада СибГУ</a>")
 KRASNOYARSK_TZ = pytz.timezone('Asia/Krasnoyarsk')
 PUBLISH_DELAY_MINUTES = 0
-STALE_PUBLISH_LIMIT = datetime.timedelta(minutes=10)
 GROUP_PROMPT_TTL = 600
 FORMATS = {"photo": "картинкой", "text": "текстом"}
 DEFAULT_FORMAT = "text"
@@ -1498,7 +1497,7 @@ async def auto_send_pass(app: Application, force=False):
         target = tomorrow.isoformat()
         if not manager.was_sent(sub["chat_id"], sub.get("thread_id"), target):
             trigger = publish_trigger(schedule, today)
-            ready = force or (trigger and now >= trigger and now - trigger <= STALE_PUBLISH_LIMIT)
+            ready = force or (trigger and now >= trigger)
             if ready:
                 try:
                     await send_schedule_to(app.bot, sub, schedule, tomorrow)
@@ -1515,7 +1514,7 @@ async def auto_send_pass(app: Application, force=False):
                     logging.error("Автоотправка: неожиданная ошибка %s: %s", type(e).__name__, e)
                     retry_at = now + datetime.timedelta(minutes=5)
                 await asyncio.sleep(1)
-            elif trigger:
+            elif trigger and trigger > now:
                 next_at = trigger if next_at is None else min(next_at, trigger)
         future = publish_trigger(schedule, tomorrow)
         if future and future > now:
