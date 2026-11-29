@@ -118,18 +118,30 @@ def current_mode(manager, chat_id, thread_id):
     value = manager.get_settings(chat_id, thread_id).get("mode")
     return value if value in MODES else "light"
 def current_custom(manager, chat_id, thread_id):
-    value = manager.get_settings(chat_id, thread_id).get("custom_theme")
-    return value if isinstance(value, dict) else None
+    settings = manager.get_settings(chat_id, thread_id)
+    value = settings.get("custom_theme")
+    custom = dict(value) if isinstance(value, dict) else {}
+    custom["snow"] = settings.get("snow") is True
+    custom["snowEdges"] = settings.get("snowEdges") is True
+    custom["garland"] = settings.get("garland") is True
+    return custom
 def theme_title(manager, chat_id, thread_id):
     settings = manager.get_settings(chat_id, thread_id)
     return rn.theme_label(current_theme(manager, chat_id, thread_id), settings.get("custom_theme"))
 def settings_text(manager, chat_id, thread_id):
     fmt = current_format(manager, chat_id, thread_id)
     format_text = FORMATS[fmt] if fmt else "не выбран"
+    settings = manager.get_settings(chat_id, thread_id)
+    snow = "вкл" if settings.get("snow") else "выкл"
+    edges = "вкл" if settings.get("snowEdges") else "выкл"
+    garland = "вкл" if settings.get("garland") else "выкл"
     return ("<b>Настройки</b>\n\n"
             f"Формат: {format_text}\n"
             f"Фон: {MODES[current_mode(manager, chat_id, thread_id)]}\n"
-            f"Тема картинки: {theme_title(manager, chat_id, thread_id)}\n\n"
+            f"Тема картинки: {theme_title(manager, chat_id, thread_id)}\n"
+            f"Снег на фоне: {snow}\n"
+            f"Покрытие: {edges}\n"
+            f"Гирлянда: {garland}\n\n"
             "Светлая или тёмная - фон картинок.\n"
             "Свою тему можно импортировать по QR из настроек сайта.")
 def settings_keyboard(manager, chat_id, thread_id):
@@ -145,6 +157,11 @@ def settings_keyboard(manager, chat_id, thread_id):
     rows.append([
         InlineKeyboardButton(("✓ " if mode == "light" else "") + "Светлая", callback_data="s|m|light"),
         InlineKeyboardButton(("✓ " if mode == "dark" else "") + "Тёмная", callback_data="s|m|dark")
+    ])
+    rows.append([
+        InlineKeyboardButton(("✓ " if settings.get("snow") else "") + "Снег", callback_data="s|d|snow"),
+        InlineKeyboardButton(("✓ " if settings.get("snowEdges") else "") + "Покрытие", callback_data="s|d|edges"),
+        InlineKeyboardButton(("✓ " if settings.get("garland") else "") + "Гирлянда", callback_data="s|d|garland")
     ])
     themes = []
     keys = list(rn.THEME_ORDER)
@@ -840,6 +857,9 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     manager.set_setting(chat_id, thread_id, "custom_theme", theme)
     manager.set_setting(chat_id, thread_id, "theme", "custom")
+    for key in ("snow", "snowEdges", "garland"):
+        if key in theme:
+            manager.set_setting(chat_id, thread_id, key, theme.get(key) is True)
     PENDING_QR.pop((chat_id, thread_id), None)
     msg = await update.message.reply_text(
         "<b>Тема из QR применена</b>\n\n" + settings_text(manager, chat_id, thread_id),
@@ -1227,6 +1247,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif parts[1] == "t" and (parts[2] in rn.THEMES or
                                   (parts[2] == "custom" and manager.get_settings(chat_id, thread_id).get("custom_theme"))):
             manager.set_setting(chat_id, thread_id, "theme", parts[2])
+        elif parts[1] == "d" and parts[2] in ("snow", "edges", "garland"):
+            key = {"snow": "snow", "edges": "snowEdges", "garland": "garland"}[parts[2]]
+            current = manager.get_settings(chat_id, thread_id).get(key) is True
+            manager.set_setting(chat_id, thread_id, key, not current)
         elif parts[1] == "q":
             PENDING_QR[(chat_id, thread_id)] = time.time()
             try:

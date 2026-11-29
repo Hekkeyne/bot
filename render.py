@@ -2,7 +2,9 @@ import datetime
 import html
 import io
 import ipaddress
+import math
 import os
+import random
 import socket
 from functools import lru_cache
 from urllib.parse import urljoin, urlparse
@@ -180,6 +182,55 @@ def canvas_for(th, width, height):
     if background is not None:
         return cover_image(background, width, height)
     return Image.new("RGB", (width, height), th["bg"])
+def blend_overlay(image, overlay):
+    return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
+def decorate_background(image, mode, snow):
+    if not snow:
+        return image
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    width, height = image.size
+    rng = random.Random(20261225)
+    count = max(60, (width * height) // 26000)
+    base = (255, 255, 255) if mode == "dark" else (15, 23, 42)
+    for _ in range(count):
+        x = rng.randrange(width)
+        y = rng.randrange(height)
+        radius = rng.choice((2, 2, 3, 3, 4, 5))
+        alpha = rng.randrange(50, 170) if mode == "dark" else rng.randrange(25, 80)
+        draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=base + (alpha,))
+    return blend_overlay(image, overlay)
+def decorate_foreground(image, mode, snow_edges, garland):
+    if not snow_edges and not garland:
+        return image
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    width, height = image.size
+    if snow_edges:
+        base = (255, 255, 255) if mode == "dark" else (15, 23, 42)
+        band = max(10, min(width, height) // 90)
+        for index in range(band):
+            alpha = int(70 * (1 - index / band)) if mode == "dark" else int(35 * (1 - index / band))
+            if alpha <= 0:
+                continue
+            draw.rectangle([index, index, width - 1 - index, height - 1 - index],
+                           outline=base + (alpha,), width=1)
+    if garland:
+        colors = [(255, 59, 48), (59, 130, 246), (250, 204, 21), (34, 197, 94)]
+        margin = max(48, width // 36)
+        top = max(16, height // 80)
+        steps = 28
+        points = []
+        for index in range(steps + 1):
+            x = margin + (width - margin * 2) * index / steps
+            y = top + 10 * math.sin(index / steps * math.pi * 2)
+            points.append((x, y))
+        draw.line(points, fill=(120, 120, 120, 110), width=2, joint="curve")
+        radius = max(4, width // 320)
+        for index in range(1, steps):
+            x, y = points[index]
+            draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=colors[index % len(colors)])
+    return blend_overlay(image, overlay)
 @lru_cache(maxsize=64)
 def font(size, bold=False):
     path = FONT_BOLD if bold else FONT_REGULAR
@@ -289,6 +340,10 @@ def qr_url(sub):
     return ss.site_link(group) if group else ss.SITE_URL
 def render_day(schedule, sub, date, theme_key="default", today=None, mode="light", custom=None):
     th = theme(theme_key, mode, custom)
+    decor = custom if isinstance(custom, dict) else {}
+    snow = decor.get("snow") is True
+    snow_edges = decor.get("snowEdges") is True
+    garland = decor.get("garland") is True
     kind = schedule.get("kind") or "group"
     view = ac.day_view(schedule, date, kind)
     slots = ac.slots(view)
@@ -455,6 +510,7 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
     footer_top = height - 12
     height += 32
     image = canvas_for(th, width, height)
+    image = decorate_background(image, mode, snow)
     draw = ImageDraw.Draw(image)
     draw_text(draw, pad, pad, "Расписание", font(48, True), th["ink"])
     title_width = text_width(draw, "Расписание", font(48, True))
@@ -497,11 +553,16 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
             y = draw_comment(view["comment"], pad + 28, y + 8) + 20
         y += 8
     draw_text(draw, pad, footer_top, "hekkeyne.ru/timetable", font(22), th["muted"])
+    image = decorate_foreground(image, mode, snow_edges, garland)
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
 def render_week(schedule, sub, monday, theme_key="default", mode="light", custom=None):
     th = theme(theme_key, mode, custom)
+    decor = custom if isinstance(custom, dict) else {}
+    snow = decor.get("snow") is True
+    snow_edges = decor.get("snowEdges") is True
+    garland = decor.get("garland") is True
     kind = schedule.get("kind") or "group"
     width = 3000
     pad = 96
@@ -690,6 +751,7 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
     footer_top = grid_top + grid_height + 16
     height = footer_top + 40
     image = canvas_for(th, width, height)
+    image = decorate_background(image, mode, snow)
     draw = ImageDraw.Draw(image)
     draw_text(draw, pad, pad, "Расписание", font(48, True), th["ink"])
     title_width = text_width(draw, "Расписание", font(48, True))
@@ -701,6 +763,7 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         draw_day(day, pad + index * (col_width + gap), grid_top + row_one_height + gap, col_width, row_two_height)
     draw_day(sunday, pad + 3 * (col_width + gap), grid_top, col_width, grid_height)
     draw_text(draw, pad, footer_top, "hekkeyne.ru/timetable", font(22), th["muted"])
+    image = decorate_foreground(image, mode, snow_edges, garland)
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()

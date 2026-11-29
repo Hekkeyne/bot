@@ -1,17 +1,13 @@
 import json
 from urllib.parse import parse_qs, urlparse
-
 try:
     import cv2
     import numpy as np
 except Exception:
     cv2 = None
     np = None
-
 from PIL import ImageColor
-
 import render
-
 COLOR_MAP = {
     "bg": "bg",
     "panel": "panel",
@@ -25,8 +21,6 @@ COLOR_MAP = {
     "chip-cabinet": "cabinet",
     "today": "today"
 }
-
-
 def decode_qr(data):
     if cv2 is None or np is None:
         return ""
@@ -56,8 +50,6 @@ def decode_qr(data):
             if text:
                 return text.strip()
     return ""
-
-
 def parse_style(text):
     source = str(text or "").strip()
     if not source:
@@ -85,8 +77,6 @@ def parse_style(text):
     if not any(isinstance(colors.get(mode), dict) for mode in ("light", "dark")):
         return None
     return style
-
-
 def normalize_color(value, fallback):
     try:
         rgb = ImageColor.getrgb(str(value))
@@ -95,8 +85,6 @@ def normalize_color(value, fallback):
     if len(rgb) == 4:
         rgb = rgb[:3]
     return "#%02x%02x%02x" % tuple(rgb)
-
-
 def image_url(value):
     source = str(value or "").strip()
     if source.startswith("//"):
@@ -104,8 +92,6 @@ def image_url(value):
     if urlparse(source).scheme in ("http", "https"):
         return source
     return ""
-
-
 def fix_contrast(palette):
     bg = render.relative_luminance(palette["bg"])
     ink = render.relative_luminance(palette["ink"])
@@ -116,8 +102,6 @@ def fix_contrast(palette):
     if abs(ink - on_ink) < 0.25:
         palette["on_ink"] = "#111318" if ink > 0.5 else "#ffffff"
     return palette
-
-
 def to_theme(style):
     result = {"label": "Своя"}
     for mode in ("light", "dark"):
@@ -147,9 +131,10 @@ def to_theme(style):
         base["shadow"] = style.get("shadow") is not False
         result[mode] = fix_contrast(base)
     result["bgImage"] = image_url(style.get("bgImage"))
+    result["snow"] = style.get("snow") is True
+    result["snowEdges"] = style.get("snowEdges") is True
+    result["garland"] = style.get("garland") is True
     return result
-
-
 def theme_from_qr(data):
     text = decode_qr(data)
     if not text:
