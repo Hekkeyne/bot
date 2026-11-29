@@ -223,19 +223,28 @@ def rounded_rect_points(left, top, right, bottom, radius, step):
     line(left, bottom - radius, left, top + radius)
     arc(left + radius, top + radius, math.pi, math.pi * 1.5)
     return points
+SNOW_CAP_PATTERNS = (
+    (0.82, 0.60, 0.45, 0.68, 0.42, 0.62, 0.45, 0.70, 0.45, 0.64, 0.42, 0.68,
+     0.45, 0.70, 0.45, 0.64, 0.42, 0.68, 0.45, 0.62, 0.65, 0.82),
+    (0.58, 0.78, 0.50, 0.68, 0.40, 0.65, 0.45, 0.72, 0.42, 0.68, 0.45, 0.75,
+     0.48, 0.65, 0.42, 0.70, 0.50, 0.72, 0.58),
+    (0.70, 0.50, 0.72, 0.45, 0.65, 0.42, 0.75, 0.50, 0.68, 0.44, 0.72, 0.48,
+     0.65, 0.42, 0.75, 0.50, 0.68, 0.44, 0.70),
+)
 def draw_snow_cap(image, x, y, width, height, th, mode):
     radius = int(th.get("radius") or 0)
     left = x + radius
     right = x + width - radius
     if right <= left:
         return
-    cap = max(6, min(14, height // 10))
+    pattern = random.choice(SNOW_CAP_PATTERNS)
+    cap = max(9, min(18, height // 8))
     snow_color = (226, 232, 240) if mode == "dark" else (0, 0, 0)
-    steps = max(12, int(width // 42))
+    steps = len(pattern) - 1
     points = [(left, y + 1), (right, y + 1)]
     for index in range(steps, -1, -1):
         px = left + (right - left) * index / steps
-        py = y + 2 + cap * (0.35 + 0.65 * abs(math.sin(index * 1.9)))
+        py = y + 2 + cap * pattern[index]
         points.append((px, py))
     mask = Image.new("L", image.size, 0)
     ImageDraw.Draw(mask).polygon(points, fill=128)
@@ -249,11 +258,29 @@ def draw_card_garland(draw, x, y, width, height, th, mode):
     wire = "#aa9d85" if mode == "dark" else "#4e4230"
     draw.rounded_rectangle([left, top, right, bottom], radius=radius, outline=wire, width=1)
     colors = [(255, 59, 48), (59, 130, 246), (250, 204, 21), (34, 197, 94)]
-    step = max(50, min(90, width // 14))
-    points = rounded_rect_points(left, top, right, bottom, radius, step)
-    bulb = 5 if width > 900 else 4
-    for index, (px, py) in enumerate(points):
-        color = colors[index % len(colors)]
+    points = rounded_rect_points(left, top, right, bottom, radius, 2)
+    if len(points) < 2:
+        return
+    count = max(2, min(48, int(round(len(points) * 2 / 62))))
+    step = (len(points) - 1) / count
+    start = random.randrange(len(colors))
+    scale = 1.0 if width > 900 else 0.65
+    for index in range(count):
+        position = index * step + random.uniform(-0.11, 0.11) * step
+        position = max(0.0, min(len(points) - 1.0, position))
+        low = int(position)
+        high = min(len(points) - 1, low + 1)
+        ratio = position - low
+        px = points[low][0] + (points[high][0] - points[low][0]) * ratio
+        py = points[low][1] + (points[high][1] - points[low][1]) * ratio
+        dx = points[high][0] - points[low][0]
+        dy = points[high][1] - points[low][1]
+        length = math.hypot(dx, dy) or 1
+        drift = random.uniform(-1.5, 1.5) * scale
+        px += -dy / length * drift
+        py += dx / length * drift
+        bulb = random.uniform(3.5, 6.5) * scale
+        color = colors[(index + start) % len(colors)]
         draw.ellipse([px - bulb, py - bulb, px + bulb, py + bulb], fill=color)
 @lru_cache(maxsize=64)
 def font(size, bold=False):
