@@ -6,19 +6,15 @@ import os
 import socket
 from functools import lru_cache
 from urllib.parse import urljoin, urlparse
-
 import qrcode
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from qrcode.constants import ERROR_CORRECT_M
-
 import schedule_source as ss
 import admin_changes as ac
-
 FONT_DIR = os.path.join(os.path.dirname(__file__), "assets", "fonts")
 FONT_REGULAR = os.path.join(FONT_DIR, "PT_Sans-Web-Regular.ttf")
 FONT_BOLD = os.path.join(FONT_DIR, "PT_Sans-Web-Bold.ttf")
-
 DEFAULT = {
     "label": "Обычная",
     "bg": "#ffffff",
@@ -35,7 +31,6 @@ DEFAULT = {
     "radius": 0,
     "shadow": True
 }
-
 THEMES = {
     "default": dict(DEFAULT),
     "mono": dict(DEFAULT, label="Чёрно-белый", building="#262626", cabinet="#262626", today="#262626"),
@@ -50,9 +45,7 @@ THEMES = {
     "terminal": dict(DEFAULT, label="Терминал", bg="#f3fbf4", line="#cfe6d3", edge="#7fae88", muted="#5f7a64",
                      building="#15803d", cabinet="#047857", today="#15803d", outline="#15803d", shadow=False)
 }
-
 THEME_ORDER = ["default", "mono", "pink", "mint", "lavender", "neon", "terminal"]
-
 DARK_THEMES = {
     "default": {
         "bg": "#17191d", "panel": "#17191d", "ink": "#e7e9ee", "muted": "#9aa2ad",
@@ -90,8 +83,6 @@ DARK_THEMES = {
         "building": "#4ade80", "cabinet": "#86efac", "today": "#22c55e", "shadow": False
     }
 }
-
-
 def theme(name, mode="light", custom=None):
     if name == "custom" and isinstance(custom, dict):
         base = dict(DEFAULT)
@@ -106,17 +97,11 @@ def theme(name, mode="light", custom=None):
     if mode == "dark":
         base.update(DARK_THEMES.get(name) or DARK_THEMES["default"])
     return base
-
-
 def theme_label(name, custom=None):
     if name == "custom" and isinstance(custom, dict):
         return custom.get("label") or "Своя"
     return THEMES.get(name, THEMES["default"])["label"]
-
-
 BACKGROUND_CACHE = {}
-
-
 def safe_image_url(url):
     parsed = urlparse(str(url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -139,8 +124,6 @@ def safe_image_url(url):
                 or address.is_reserved or address.is_multicast or address.is_unspecified):
             return False
     return True
-
-
 def fetch_image(url):
     current = str(url or "").strip()
     for _ in range(4):
@@ -169,8 +152,6 @@ def fetch_image(url):
         except requests.RequestException:
             return None
     return None
-
-
 def background_image(url):
     value = str(url or "").strip()
     if not value:
@@ -192,19 +173,13 @@ def background_image(url):
         BACKGROUND_CACHE.pop(next(iter(BACKGROUND_CACHE)))
     BACKGROUND_CACHE[value] = image
     return image
-
-
 def cover_image(image, width, height):
     return ImageOps.fit(image, (width, height), method=Image.LANCZOS, centering=(0.5, 0.5))
-
-
 def canvas_for(th, width, height):
     background = background_image(th.get("bgImage"))
     if background is not None:
         return cover_image(background, width, height)
     return Image.new("RGB", (width, height), th["bg"])
-
-
 @lru_cache(maxsize=64)
 def font(size, bold=False):
     path = FONT_BOLD if bold else FONT_REGULAR
@@ -212,20 +187,15 @@ def font(size, bold=False):
         return ImageFont.truetype(path, size)
     except Exception:
         return ImageFont.load_default()
-
-
 def text_width(draw, text, face):
     try:
         return draw.textlength(str(text), font=face)
     except Exception:
         return len(str(text)) * (getattr(face, "size", 10) * 0.55)
-
-
 def wrap(draw, text, face, max_width):
     lines = []
     line = ""
     word = ""
-
     def flush():
         nonlocal line, word
         if not word:
@@ -251,7 +221,6 @@ def wrap(draw, text, face, max_width):
                 chunk += char
         line = chunk
         word = ""
-
     for char in str(text or ""):
         if char.isspace():
             flush()
@@ -261,8 +230,6 @@ def wrap(draw, text, face, max_width):
     if line:
         lines.append(line)
     return lines or [""]
-
-
 def relative_luminance(color):
     value = str(color or "").lstrip("#")
     if len(value) == 3:
@@ -275,20 +242,14 @@ def relative_luminance(color):
         return 0.0
     parts = [part / 12.92 if part <= 0.03928 else ((part + 0.055) / 1.055) ** 2.4 for part in parts]
     return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
-
-
 def qr_color(th):
     return th["outline"] if 1.05 / (relative_luminance(th["outline"]) + 0.05) >= 3 else "#000000"
-
-
 def qr_image(url, size, color):
     qr = qrcode.QRCode(border=2, box_size=8, error_correction=ERROR_CORRECT_M)
     qr.add_data(url)
     qr.make(fit=True)
     image = qr.make_image(fill_color=color, back_color="#ffffff").convert("RGB")
     return image.resize((size, size), Image.NEAREST)
-
-
 def card(draw, x, y, width, height, th, image=None):
     radius = int(th.get("radius") or 0)
     if th.get("shadow", True):
@@ -306,16 +267,10 @@ def card(draw, x, y, width, height, th, image=None):
             ImageDraw.Draw(mask).rounded_rectangle([0, 0, box_width, box_height], radius=radius, fill=255)
             image.paste(fitted, (int(round(x)), int(round(y))), mask)
             draw.rounded_rectangle([x, y, x + width, y + height], radius=radius, outline=th["line"], width=2)
-
-
 def draw_text(draw, x, y, text, face, color):
     draw.text((x, y), str(text or ""), font=face, fill=color, anchor="lt")
-
-
 def teachers_of(item):
     return ", ".join(person.get("name", "") for person in (item.get("teacher_links") or []) if person.get("name"))
-
-
 def caption(schedule, sub, date=None, week=False):
     group = sub.get("group_name") or schedule.get("group_name") or ""
     group_id = sub.get("group_id") or schedule.get("group_id")
@@ -329,13 +284,9 @@ def caption(schedule, sub, date=None, week=False):
             f"{html.escape(group)}\n\n"
             f'<a href="{ours}">Полное расписание на нашем сайте</a>\n'
             f'<a href="{pallada}">Полное расписание Паллада СибГУ</a>')
-
-
 def qr_url(sub):
     group = sub.get("group_name") or ""
     return ss.site_link(group) if group else ss.SITE_URL
-
-
 def render_day(schedule, sub, date, theme_key="default", today=None, mode="light", custom=None):
     th = theme(theme_key, mode, custom)
     kind = schedule.get("kind") or "group"
@@ -350,10 +301,8 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
     strike = "#f87171" if mode == "dark" else "#dc2626"
     added = "#4ade80" if mode == "dark" else "#16a34a"
     measure = ImageDraw.Draw(Image.new("RGB", (10, 10), th["bg"]))
-
     def teachers_line(item):
         return ", ".join(person.get("name") or "" for person in (item.get("teachers") or []) if person.get("name"))
-
     def lesson_height(item, subgroup_changed=False):
         height = len(wrap(measure, item.get("subject", ""), font(30, True), part_width)) * 38 + 34
         if (item.get("subgroup") and item["subgroup"] != "все") or subgroup_changed:
@@ -363,7 +312,6 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
         if teachers_line(item):
             height += 32
         return height
-
     def old_height(item):
         height = len(wrap(measure, item.get("subject", ""), font(24, True), part_width)) * 30 + 8
         if item.get("subgroup") and item["subgroup"] != "все":
@@ -373,10 +321,8 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
         if teachers_line(item):
             height += 26
         return height + 10
-
     def comment_height(text):
         return len(wrap(measure, text, font(20), part_width - 20)) * 28 + 16 if text else 0
-
     def entry_height(entry):
         op = entry["op"]
         old = entry.get("old")
@@ -394,12 +340,10 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
                 height += 30
             return height + comment_height(entry.get("comment"))
         return old_height(old) + lesson_height(new) + comment_height(entry.get("comment"))
-
     def strike_text(target, x, y, text, face, color):
         line_width = text_width(target, text, face)
         size = getattr(face, "size", 20)
         target.line([x, y + size * 0.62, x + line_width, y + size * 0.62], fill=color, width=max(1, int(size / 14)))
-
     def draw_lesson(item, px, py, subgroup_changed=False, old_subgroup=""):
         subgroup = item.get("subgroup") if item.get("subgroup") and item["subgroup"] != "все" else ""
         if subgroup_changed:
@@ -426,7 +370,6 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
             draw_text(draw, px, py, teachers, font(22), th["muted"])
             py += 32
         return py + 12
-
     def draw_old(item, px, py):
         if item.get("subgroup") and item["subgroup"] != "все":
             draw_text(draw, px, py, item["subgroup"], font(20), strike)
@@ -447,7 +390,6 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
             strike_text(draw, px, py, teachers, font(20), strike)
             py += 26
         return py + 10
-
     def draw_comment(text, x, y):
         if not text:
             return y
@@ -460,7 +402,6 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
             draw_text(draw, x + 10, py, line, font(20), th["ink"])
             py += 28
         return y + height
-
     def draw_entry(entry, px, py):
         op = entry["op"]
         old = entry.get("old")
@@ -468,7 +409,7 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
         if op == "normal":
             return draw_lesson(new, px, py)
         if op == "add":
-            draw_text(draw, px, py, "новая пара", font(22, True), added)
+            draw_text(draw, px, py, "новая лента", font(22, True), added)
             py += 30
             return draw_lesson(new, px, py)
         if op == "remove":
@@ -499,7 +440,6 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
         if entry.get("comment"):
             py = draw_comment(entry["comment"], px, py) + 10
         return py
-
     height = pad + 108 + 68
     if view["removed"]:
         height += 120 + comment_height(view["comment"])
@@ -514,15 +454,12 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
     height += 28
     footer_top = height - 12
     height += 32
-
     image = canvas_for(th, width, height)
     draw = ImageDraw.Draw(image)
-
     draw_text(draw, pad, pad, "Расписание", font(48, True), th["ink"])
     title_width = text_width(draw, "Расписание", font(48, True))
     draw_text(draw, pad + title_width + 20, pad + 16, sub.get("group_name") or "", font(28), th["muted"])
     image.paste(qr_image(qr_url(sub), 100, qr_color(th)), (width - pad - 100, pad - 4))
-
     y = pad + 108
     is_today = date == (today or datetime.date.today())
     day_color = th["today"] if is_today else th["ink"]
@@ -534,16 +471,15 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
     draw_text(draw, pad + 300, y + 16, date.strftime("%d.%m"), font(22), th["on_ink"])
     draw.line([pad, y + 52, width - pad, y + 52], fill=th["line"], width=2)
     y += 68
-
     if view["removed"]:
         card(draw, pad, y, inner, 64, th, image)
-        draw_text(draw, pad + 28, y + 18, "пар нет", font(26), th["muted"])
+        draw_text(draw, pad + 28, y + 18, "лент нет", font(26), th["muted"])
         y += 84
         if view["comment"]:
             y = draw_comment(view["comment"], pad + 28, y) + 20
     elif not slots:
         card(draw, pad, y, inner, 64, th, image)
-        draw_text(draw, pad + 28, y + 18, "нет пар", font(26), th["muted"])
+        draw_text(draw, pad + 28, y + 18, "нет лент", font(26), th["muted"])
         y += 84
     else:
         for time_slot, entries in slots:
@@ -560,12 +496,10 @@ def render_day(schedule, sub, date, theme_key="default", today=None, mode="light
         if view["comment"]:
             y = draw_comment(view["comment"], pad + 28, y + 8) + 20
         y += 8
-
     draw_text(draw, pad, footer_top, "hekkeyne.ru/timetable", font(22), th["muted"])
     output = io.BytesIO()
     image.save(output, format="PNG")
     return output.getvalue()
-
 def render_week(schedule, sub, monday, theme_key="default", mode="light", custom=None):
     th = theme(theme_key, mode, custom)
     kind = schedule.get("kind") or "group"
@@ -578,10 +512,8 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
     strike = "#f87171" if mode == "dark" else "#dc2626"
     added = "#4ade80" if mode == "dark" else "#16a34a"
     measure = ImageDraw.Draw(Image.new("RGB", (10, 10), th["bg"]))
-
     def teachers_of(item):
         return ", ".join(person.get("name") or "" for person in (item.get("teachers") or []) if person.get("name"))
-
     def lesson_height(item, subgroup_changed=False):
         height = len(wrap(measure, item.get("subject", ""), font(24, True), text_width_value)) * 28
         if (item.get("subgroup") and item["subgroup"] != "все") or subgroup_changed:
@@ -591,7 +523,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         if teachers_of(item):
             height += 22
         return height + 8
-
     def old_height(item):
         height = len(wrap(measure, item.get("subject", ""), font(20, True), text_width_value)) * 24
         if item.get("subgroup") and item["subgroup"] != "все":
@@ -601,10 +532,8 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         if teachers_of(item):
             height += 18
         return height + 6
-
     def comment_height(text):
         return len(wrap(measure, text, font(16), text_width_value)) * 18 + 6 if text else 0
-
     def entry_height(entry):
         op = entry["op"]
         old = entry.get("old")
@@ -622,12 +551,10 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
                 height += 18
             return height + comment_height(entry.get("comment"))
         return old_height(old) + lesson_height(new) + comment_height(entry.get("comment"))
-
     def strike_line(target, x, y, text, face, color):
         line_width = text_width(target, text, face)
         size = getattr(face, "size", 18)
         target.line([x, y + size * 0.62, x + line_width, y + size * 0.62], fill=color, width=max(1, int(size / 16)))
-
     def draw_item(item, x, py, subgroup_changed=False, old_subgroup=""):
         subgroup = item.get("subgroup") if item.get("subgroup") and item["subgroup"] != "все" else ""
         if subgroup_changed:
@@ -652,7 +579,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
             draw_text(draw, x, py, teachers, font(16), th["muted"])
             py += 22
         return py + 8
-
     def draw_old(item, x, py):
         if item.get("subgroup") and item["subgroup"] != "все":
             draw_text(draw, x, py, item["subgroup"], font(16), strike)
@@ -673,7 +599,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
             strike_line(draw, x, py, teachers, font(16), strike)
             py += 18
         return py + 6
-
     def draw_comment(text, x, py):
         if not text:
             return py
@@ -681,7 +606,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
             draw_text(draw, x, py, line, font(16), th["ink"])
             py += 18
         return py + 4
-
     def draw_entry(entry, x, py):
         op = entry["op"]
         old = entry.get("old")
@@ -689,7 +613,7 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         if op == "normal":
             return draw_item(new, x, py)
         if op == "add":
-            draw_text(draw, x, py, "новая пара", font(16, True), added)
+            draw_text(draw, x, py, "новая лента", font(16, True), added)
             py += 18
             return draw_item(new, x, py)
         if op == "remove":
@@ -714,7 +638,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         py = draw_old(old, x, py)
         py = draw_item(new, x, py)
         return draw_comment(entry.get("comment"), x, py)
-
     def day_height(day):
         view = ac.day_view(schedule, day, kind)
         height = 38
@@ -728,7 +651,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
         if view["comment"]:
             height += comment_height(view["comment"])
         return height + 8
-
     def draw_day(day, x, y, card_width, card_height):
         view = ac.day_view(schedule, day, kind)
         card(draw, x, y, card_width, card_height, th, image)
@@ -746,7 +668,7 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
             return
         slots = ac.slots(view)
         if not slots:
-            draw_text(draw, x + 20, py, "нет пар", font(22), th["muted"])
+            draw_text(draw, x + 20, py, "нет лент", font(22), th["muted"])
             py += 26
             draw_comment(view["comment"], x + 20, py)
             return
@@ -758,7 +680,6 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
             py += 4
         if view["comment"]:
             draw_comment(view["comment"], x + 20, py + 2)
-
     row_one = days[:3]
     row_two = days[3:6]
     sunday = days[6]
@@ -768,21 +689,17 @@ def render_week(schedule, sub, monday, theme_key="default", mode="light", custom
     grid_height = max(row_one_height + gap + row_two_height, day_height(sunday))
     footer_top = grid_top + grid_height + 16
     height = footer_top + 40
-
     image = canvas_for(th, width, height)
     draw = ImageDraw.Draw(image)
-
     draw_text(draw, pad, pad, "Расписание", font(48, True), th["ink"])
     title_width = text_width(draw, "Расписание", font(48, True))
     draw_text(draw, pad + title_width + 20, pad + 16, sub.get("group_name") or "", font(28), th["muted"])
     image.paste(qr_image(qr_url(sub), 100, qr_color(th)), (width - pad - 100, pad - 4))
-
     for index, day in enumerate(row_one):
         draw_day(day, pad + index * (col_width + gap), grid_top, col_width, row_one_height)
     for index, day in enumerate(row_two):
         draw_day(day, pad + index * (col_width + gap), grid_top + row_one_height + gap, col_width, row_two_height)
     draw_day(sunday, pad + 3 * (col_width + gap), grid_top, col_width, grid_height)
-
     draw_text(draw, pad, footer_top, "hekkeyne.ru/timetable", font(22), th["muted"])
     output = io.BytesIO()
     image.save(output, format="PNG")

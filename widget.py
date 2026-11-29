@@ -1,14 +1,10 @@
 import os
 import json
-
 import requests
-
 import schedule_source as ss
-
 WIDGET_ENDPOINT = "https://api.telegram.org/bot" + (os.getenv("BOT_TOKEN") or "") + "/sendWidget"
 TZ_OFFSET = 7
 STATE_LIMIT = 1024
-
 WIDGET_HTML = """<style>
 * { box-sizing: border-box; }
 body {
@@ -100,13 +96,11 @@ function tgEscape(text) {
   if (!state || typeof state !== "object") state = {};
   var lessons = Array.isArray(state.l) ? state.l : [];
   var offset = typeof state.o === "number" ? state.o : 7;
-
   var groupEl = document.getElementById("group");
   var dayEl = document.getElementById("day");
   var clockEl = document.getElementById("clock");
   var statusEl = document.getElementById("status");
   var listEl = document.getElementById("list");
-
   if (groupEl) groupEl.textContent = String(state.g || "");
   if (dayEl) {
     dayEl.textContent = state.w ? String(state.w) + ", " + String(state.d || "") : String(state.d || "");
@@ -119,26 +113,21 @@ function tgEscape(text) {
   if (palladaEl && state.id) {
     palladaEl.href = "https://timetable.pallada.sibsau.ru/timetable/group/" + state.id;
   }
-
   var rows = [];
   if (listEl) {
     for (var i = 0; i < lessons.length; i++) {
       var lesson = lessons[i];
       var li = document.createElement("li");
       li.className = "li";
-
       var timeEl = document.createElement("span");
       timeEl.className = "time";
       timeEl.textContent = String(lesson[0] || "") + "-" + String(lesson[1] || "");
-
       var bodyEl = document.createElement("span");
       bodyEl.className = "body";
-
       var subjectEl = document.createElement("span");
       subjectEl.className = "subject";
       subjectEl.textContent = String(lesson[2] || "");
       bodyEl.appendChild(subjectEl);
-
       var details = [];
       if (lesson[4]) details.push(String(lesson[4]));
       if (lesson[3]) details.push(String(lesson[3]));
@@ -148,19 +137,15 @@ function tgEscape(text) {
         metaEl.textContent = details.join(", ");
         bodyEl.appendChild(metaEl);
       }
-
       li.appendChild(timeEl);
       li.appendChild(bodyEl);
       listEl.appendChild(li);
-
       rows.push({ el: li, a: tgToMinutes(lesson[0]), b: tgToMinutes(lesson[1]), s: String(lesson[2] || "") });
     }
   }
-
   function render() {
     var now = tgNow(offset);
     if (clockEl) clockEl.textContent = tgPad(now.h) + ":" + tgPad(now.m) + ":" + tgPad(now.s);
-
     var stale = !!(state.ds && state.ds !== now.key);
     var current = null;
     var next = null;
@@ -176,7 +161,6 @@ function tgEscape(text) {
       }
       if (row.el.className !== cls) row.el.className = cls;
     }
-
     if (statusEl) {
       var html;
       if (stale) {
@@ -188,19 +172,16 @@ function tgEscape(text) {
         html = "скоро <b>" + tgEscape(next.s) + "</b> в " + tgFromMinutes(next.a)
           + " <span class=\\"tick\\">" + tgCountdown((next.a - now.mins) * 60 - now.s) + "</span>";
       } else {
-        html = rows.length ? "на сегодня пары закончились" : "пар нет";
+        html = rows.length ? "на сегодня ленты закончились" : "лент нет";
       }
       statusEl.innerHTML = html;
     }
   }
-
   render();
   if (typeof setInterval === "function") setInterval(render, 1000);
   if (W && typeof W.ready === "function") W.ready();
 })();
 </script>"""
-
-
 def build_state(schedule, sub, date):
     lessons = ss.lessons_for(schedule, date)
     items = []
@@ -208,7 +189,6 @@ def build_state(schedule, sub, date):
         start, _, end = lesson.get("time", "").partition("-")
         teacher = ", ".join(item.get("name", "") for item in (lesson.get("teacher_links") or []))
         items.append([start.strip(), end.strip(), lesson.get("subject", ""), lesson.get("room", ""), teacher])
-
     base = {
         "g": sub.get("group_name") or "",
         "id": sub.get("group_id"),
@@ -217,7 +197,6 @@ def build_state(schedule, sub, date):
         "w": ss.WEEKDAYS_RU[ss.WEEKDAYS[date.weekday()]],
         "o": TZ_OFFSET,
     }
-
     attempts = [
         lambda item: item,
         lambda item: item[:4],
@@ -229,32 +208,25 @@ def build_state(schedule, sub, date):
         dump = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         if len(dump.encode("utf-8")) <= STATE_LIMIT:
             return dump
-
     for width in (24, 16, 10):
         state = dict(base)
         state["l"] = [[item[0], item[1], item[2][:width]] for item in items]
         dump = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         if len(dump.encode("utf-8")) <= STATE_LIMIT:
             return dump
-
     state = dict(base)
     state["l"] = [[item[0], item[1]] for item in items]
     return json.dumps(state, ensure_ascii=False, separators=(",", ":"))
-
-
 def send_widget(chat_id, chat_data, caption, thread_id=0, reply_markup=None):
     payload = {"chat_id": chat_id, "html": WIDGET_HTML, "chat_data": chat_data, "caption": caption}
     if thread_id:
         payload["message_thread_id"] = thread_id
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup.to_dict()
-
     response = requests.post(WIDGET_ENDPOINT, json=payload, timeout=30)
     data = response.json()
     if not data.get("ok"):
         raise RuntimeError(str(data.get("description") or "ошибка sendWidget"))
     return int(data["result"]["message_id"])
-
-
 def send_widget_day(chat_id, schedule, sub, date, caption, thread_id=0, reply_markup=None):
     return send_widget(chat_id, build_state(schedule, sub, date), caption, thread_id, reply_markup)

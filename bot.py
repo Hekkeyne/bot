@@ -551,7 +551,7 @@ async def cleanup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if last_msg_id:
         try:
             await context.bot.delete_message(chat_id=update.effective_chat.id, message_id=last_msg_id)
-        except:
+        except Exception:
             pass
 def with_cleanup(handler):
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -591,7 +591,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "<b>Преподаватели:</b>\n"
         "/prep Масаев - найти преподавателя и открыть его расписание\n\n"
         "<b>Автоотправка:</b>\n"
-        "/setchat - публиковать расписание в этот чат после последней пары\n"
+        "/setchat - публиковать расписание в этот чат после последней ленты\n"
         "/disable_auto - выключить здесь или по номеру: /disable_auto 2\n"
         "/sendnow N - принудительно отправить по номеру из /autosends\n"
         "/settings - формат, светлая или тёмная тема и картинка\n"
@@ -860,7 +860,7 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += (f"Группа: <code>{esc(sub['group_name'])}</code>\n"
                  f"Автоотправка: {auto}\n")
         if sub.get("auto_enabled"):
-            text += "Отправка: после последней пары бот присылает расписание на завтра\n"
+            text += "Отправка: после последней ленты бот присылает расписание на завтра\n"
         else:
             text += "Включить: <code>/setchat</code>\n"
     fmt = current_format(manager, chat_id, thread_id)
@@ -919,7 +919,7 @@ async def setchat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"<b>Автоотправка</b>\n\n"
         f"Чат: <code>{target_chat}</code>{thread_info}\n"
         f"Группа: <code>{esc(sub['group_name'])}</code>\n\n"
-        f"Как присылать расписание после последней пары?",
+        f"Как присылать расписание после последней ленты?",
         parse_mode='HTML', reply_markup=InlineKeyboardMarkup(rows))
     manager.save_message(update.effective_chat.id, sender_id, msg.message_id)
 @with_cleanup
@@ -1325,7 +1325,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Чат: <code>{target_chat}</code>{thread_info}\n"
                 f"Группа: <code>{esc(sub['group_name'])}</code>\n"
                 f"Формат: {FORMATS[fmt]}\n"
-                f"Отправка: после последней пары бот присылает расписание на завтра\n"
+                f"Отправка: после последней ленты бот присылает расписание на завтра\n"
                 f"Выключить: <code>/disable_auto</code>"
                 + group_link(sub.get("group_id"), sub.get("group_name")),
                 parse_mode="HTML")
@@ -1595,7 +1595,7 @@ def format_day_entry(entry, kind):
     if op == "normal":
         return lesson_prefix(new) + lesson_block(new, kind)
     if op == "add":
-        text += "новая пара\n" + lesson_prefix(new) + lesson_block(new, kind)
+        text += "новая лента\n" + lesson_prefix(new) + lesson_block(new, kind)
     elif op == "remove":
         text += struck_block(old, kind)
     elif entry.get("partial"):
@@ -1623,7 +1623,7 @@ def format_schedule(schedule, sub, date, kind=None):
             text += change_comment_html(view["comment"]) + "\n"
         return text.strip() + footer
     if not view["entries"]:
-        return header + "\nВыходной! Пар нет." + footer
+        return header + "\nВыходной! Лент нет." + footer
     text = header + "\n"
     for time_slot, entries in ac.slots(view):
         text += f"{time_slot}\n"
@@ -1647,7 +1647,7 @@ def format_week_entry(time_slot, entry, kind):
                 line += ", " + esc(new["room"])
         return line + "\n"
     if op == "add":
-        return f"{time_slot} | новая пара: <b>{esc(new.get('subject'))}</b> ({esc(new.get('type'))})\n"
+        return f"{time_slot} | новая лента: <b>{esc(new.get('subject'))}</b> ({esc(new.get('type'))})\n"
     if op == "remove":
         line = f"{time_slot} | <s>{esc(old.get('subject'))} ({esc(old.get('type'))})</s>\n"
         if entry.get("comment"):
