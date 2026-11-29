@@ -366,3 +366,7 @@ FodyWeavers.xsd
 .env
 schedule_state.json
 schedule_bot.db
+
+bot_state.db
+bot_state.db-*
+bot_state.db.cache.json

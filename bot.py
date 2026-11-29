@@ -1,34 +1,36 @@
-import datetime
-import logging
 import asyncio
-import os
-import re
-import time
+import datetime
 import html
+import logging
+import re
 import threading
-from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
+import time
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.error import BadRequest, Forbidden
-import pytz
-import storage
-import schedule_source as ss
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 import admin_changes as ac
 import render as rn
+import schedule_source as ss
+import storage
 import theme_import as ti
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+from config import (
+    BOT_TOKEN,
+    DEFAULT_FORMAT,
+    FORMATS,
+    GROUP_PROMPT_TTL,
+    MODES,
+    PALLADA_URL,
+    PUBLISH_DELAY_MINUTES,
+    SITE_URL,
+    TZ,
+)
+from storage import DatabaseManager
 if not BOT_TOKEN:
-    raise ValueError("токен неверный")
+    raise ValueError("BOT_TOKEN не задан")
 BUILD = "stale-10 ptb22"
-TIMETABLE_URL = "https://timetable.pallada.sibsau.ru/timetable"
-SITE_URL = "https://hekkeyne.ru/timetable/"
+KRASNOYARSK_TZ = TZ
 FOOTER_LINK = ("\n\n<a href=\"" + SITE_URL + "\">Полное расписание на нашем сайте</a>"
-               "\n<a href=\"" + TIMETABLE_URL + "\">Полное расписание Паллада СибГУ</a>")
-KRASNOYARSK_TZ = pytz.timezone('Asia/Krasnoyarsk')
-PUBLISH_DELAY_MINUTES = 0
-GROUP_PROMPT_TTL = 600
-FORMATS = {"photo": "картинкой", "text": "текстом"}
-DEFAULT_FORMAT = "text"
-MODES = {"light": "светлая", "dark": "тёмная"}
+               "\n<a href=\"" + PALLADA_URL + "\">Полное расписание Паллада СибГУ</a>")
 PENDING_GROUP = {}
 PENDING_QR = {}
 AUTO_WAKE = None
@@ -36,9 +38,10 @@ AUTO_TASK = None
 def wake_auto():
     if AUTO_WAKE is not None:
         AUTO_WAKE.set()
+storage.set_wake_callback(wake_auto)
 def group_link(group_id, group_name=None):
     ours = ss.site_link(group_name) if group_name else SITE_URL
-    pallada = f"{TIMETABLE_URL}/group/{group_id}" if group_id else TIMETABLE_URL
+    pallada = f"{PALLADA_URL}/group/{group_id}" if group_id else PALLADA_URL
     return (f'\n\n<a href="{ours}">Полное расписание на нашем сайте</a>'
             f'\n<a href="{pallada}">Полное расписание Паллада СибГУ</a>')
 async def reply_plain(update, manager, text, keyboard=None):
@@ -238,128 +241,6 @@ def dest_key(update):
     if message is not None and getattr(message, "is_topic_message", False):
         thread_id = message.message_thread_id or 0
     return chat_id, thread_id
-STORE = storage.StateStore()
-def now_stamp():
-    return datetime.datetime.now(KRASNOYARSK_TZ).isoformat()
-def send_key(chat_id, thread_id, day):
-    return "%s:%s:%s" % (chat_id, thread_id or 0, day)
-class DatabaseManager:
-    def __init__(self):
-        STORE.ensure_loaded()
-    def save_message(self, chat_id, user_id, message_id):
-        with STORE.lock:
-            messages = STORE.data["messages"]
-            messages["%s:%s" % (chat_id, user_id)] = message_id
-            extra = len(messages) - 2000
-            if extra > 0:
-                for key in list(messages.keys())[:extra]:
-                    messages.pop(key, None)
-            STORE.dirty = True
-    def get_last_message(self, chat_id, user_id):
-        with STORE.lock:
-            return STORE.data["messages"].get("%s:%s" % (chat_id, user_id))
-    def save_auto_message(self, chat_id, thread_id, message_id):
-        self.save_message(chat_id, "auto:%s" % int(thread_id or 0), message_id)
-    def get_last_auto_message(self, chat_id, thread_id):
-        return self.get_last_message(chat_id, "auto:%s" % int(thread_id or 0))
-    def _find_sub(self, chat_id, thread_id):
-        for sub in STORE.data["subscriptions"]:
-            if int(sub.get("chat_id") or 0) == int(chat_id) and int(sub.get("thread_id") or 0) == int(thread_id or 0):
-                return sub
-        return None
-    def set_group(self, chat_id, thread_id, group_id, group_name, user_id=None, chat_title=None):
-        with STORE.lock:
-            sub = self._find_sub(chat_id, thread_id)
-            if sub is None:
-                sub = {"id": STORE.data["next_sub_id"], "chat_id": chat_id, "thread_id": thread_id or 0,
-                       "chat_title": chat_title, "group_id": None, "group_name": None,
-                       "auto_enabled": 0, "created_by": user_id, "updated_at": now_stamp()}
-                STORE.data["next_sub_id"] += 1
-                STORE.data["subscriptions"].append(sub)
-            sub["group_id"] = group_id
-            sub["group_name"] = group_name
-            if user_id is not None:
-                sub["created_by"] = user_id
-            if chat_title:
-                sub["chat_title"] = chat_title
-            sub["updated_at"] = now_stamp()
-            STORE.dirty = True
-        wake_auto()
-    def get_subscription(self, chat_id, thread_id):
-        with STORE.lock:
-            sub = self._find_sub(chat_id, thread_id)
-            return dict(sub) if sub else None
-    def _settings_key(self, chat_id, thread_id):
-        return "%s:%s" % (int(chat_id), int(thread_id or 0))
-    def get_settings(self, chat_id, thread_id):
-        with STORE.lock:
-            settings = STORE.data.setdefault("settings", {})
-            return dict(settings.get(self._settings_key(chat_id, thread_id)) or {})
-    def set_setting(self, chat_id, thread_id, key, value):
-        with STORE.lock:
-            settings = STORE.data.setdefault("settings", {})
-            name = self._settings_key(chat_id, thread_id)
-            item = dict(settings.get(name) or {})
-            item[key] = value
-            settings[name] = item
-            STORE.dirty = True
-    def set_auto(self, chat_id, thread_id, enabled):
-        with STORE.lock:
-            sub = self._find_sub(chat_id, thread_id)
-            if sub is None:
-                return
-            sub["auto_enabled"] = 1 if enabled else 0
-            sub["updated_at"] = now_stamp()
-            STORE.dirty = True
-        wake_auto()
-    def get_auto_subscriptions(self):
-        with STORE.lock:
-            return [dict(sub) for sub in STORE.data["subscriptions"]
-                    if sub.get("auto_enabled") and sub.get("group_id")]
-    def get_subscriptions_by(self, user_id):
-        with STORE.lock:
-            items = [sub for sub in STORE.data["subscriptions"] if sub.get("created_by") == user_id]
-            items.sort(key=lambda sub: int(sub.get("id") or 0))
-            return [dict(sub) for sub in items]
-    def get_subscription_by_id(self, sub_id):
-        with STORE.lock:
-            for sub in STORE.data["subscriptions"]:
-                if int(sub.get("id") or 0) == int(sub_id):
-                    return dict(sub)
-        return None
-    def set_auto_by_id(self, sub_id, enabled):
-        with STORE.lock:
-            for sub in STORE.data["subscriptions"]:
-                if int(sub.get("id") or 0) == int(sub_id):
-                    sub["auto_enabled"] = 1 if enabled else 0
-                    sub["updated_at"] = now_stamp()
-                    STORE.dirty = True
-                    wake_auto()
-                    return
-    def save_teacher(self, teacher_id, name):
-        with STORE.lock:
-            teachers = STORE.data["teachers"]
-            teachers[str(teacher_id)] = name
-            extra = len(teachers) - 500
-            if extra > 0:
-                for key in list(teachers.keys())[:extra]:
-                    teachers.pop(key, None)
-            STORE.dirty = True
-    def get_teacher(self, teacher_id):
-        with STORE.lock:
-            return STORE.data["teachers"].get(str(teacher_id))
-    def was_sent(self, chat_id, thread_id, day):
-        with STORE.lock:
-            return send_key(chat_id, thread_id, day) in STORE.data["sent"]
-    def mark_sent(self, chat_id, thread_id, day):
-        with STORE.lock:
-            sent = STORE.data["sent"]
-            sent[send_key(chat_id, thread_id, day)] = now_stamp()
-            extra = len(sent) - 1000
-            if extra > 0:
-                for key in list(sent.keys())[:extra]:
-                    sent.pop(key, None)
-            STORE.dirty = True
 def kras_today():
     return datetime.datetime.now(KRASNOYARSK_TZ).date()
 def monday_of_week():
