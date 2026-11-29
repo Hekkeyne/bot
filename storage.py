@@ -3,41 +3,36 @@ import logging
 import os
 import threading
 import time
-
 import requests
-
 DEFAULT_URL = "https://hekkeyne.ru/timetable-api/timetable.php"
 FLUSH_INTERVAL = 5
-
-
 def empty_state():
     return {"subscriptions": [], "teachers": {}, "messages": {}, "sent": {}, "settings": {}, "next_sub_id": 1}
-
-
 class StateStore:
     def __init__(self, url=None, token=None, path=None):
         self.url = url or os.getenv("STATE_URL") or DEFAULT_URL
         self.token = token if token is not None else (os.getenv("STATE_TOKEN") or "")
         self.path = path or os.getenv("STATE_FILE") or "schedule_state.json"
         self.lock = threading.RLock()
+        self.load_lock = threading.Lock()
         self.data = empty_state()
         self.dirty = False
         self.loaded = False
         self._thread = None
-
     def ensure_loaded(self):
         if self.loaded:
             return
-        self.loaded = True
-        try:
-            self.load()
-        except Exception as error:
-            logging.warning("Хранилище не загружено: %s", error)
-        self._start_flusher()
-
+        with self.load_lock:
+            if self.loaded:
+                return
+            try:
+                self.load()
+            except Exception as error:
+                logging.warning("Хранилище не загружено: %s", error)
+            self.loaded = True
+            self._start_flusher()
     def _headers(self):
         return {"X-State-Token": self.token}
-
     def load(self):
         remote = self._fetch_remote()
         if remote and (remote.get("subscriptions") or remote.get("teachers") or remote.get("settings")):
@@ -45,7 +40,6 @@ class StateStore:
             self._write_local()
             logging.info("Состояние прочитано из хранилища")
             return
-
         local = self._read_local()
         if local and (local.get("subscriptions") or local.get("teachers") or local.get("settings")):
             self._merge(local)
@@ -53,7 +47,6 @@ class StateStore:
             self.flush(force=True)
             logging.info("Состояние прочитано из локального кэша")
             return
-
         legacy = self._read_legacy_sqlite()
         if legacy:
             self._merge(legacy)
@@ -61,11 +54,9 @@ class StateStore:
             self.flush(force=True)
             logging.info("Состояние перенесено из старой базы")
             return
-
         if remote:
             self._merge(remote)
         self._write_local()
-
     def _fetch_remote(self):
         if not self.token:
             return None
@@ -80,7 +71,6 @@ class StateStore:
         except Exception as error:
             logging.warning("Не удалось прочитать хранилище: %s", error)
         return None
-
     def _read_local(self):
         try:
             if os.path.isfile(self.path):
@@ -91,7 +81,6 @@ class StateStore:
         except Exception as error:
             logging.warning("Локальный кэш не прочитан: %s", error)
         return None
-
     def _write_local(self):
         try:
             tmp = self.path + ".tmp"
@@ -100,7 +89,6 @@ class StateStore:
             os.replace(tmp, self.path)
         except Exception as error:
             logging.warning("Локальный кэш не сохранён: %s", error)
-
     def _read_legacy_sqlite(self):
         try:
             import sqlite3
@@ -119,7 +107,6 @@ class StateStore:
         except Exception as error:
             logging.warning("Старая база не прочитана: %s", error)
             return None
-
     def _merge(self, payload):
         data = self.data
         if isinstance(payload.get("subscriptions"), list):
@@ -137,11 +124,9 @@ class StateStore:
             data["next_sub_id"] = max(1, int(payload.get("next_sub_id") or 1), highest + 1)
         except (TypeError, ValueError):
             data["next_sub_id"] = highest + 1
-
     def touch(self):
         with self.lock:
             self.dirty = True
-
     def flush(self, force=False):
         with self.lock:
             if not self.dirty and not force:
@@ -162,11 +147,9 @@ class StateStore:
             logging.warning("Состояние не сохранено: %s", error)
             with self.lock:
                 self.dirty = True
-
     def _start_flusher(self):
         if self._thread is not None:
             return
-
         def loop():
             while True:
                 time.sleep(FLUSH_INTERVAL)
@@ -174,6 +157,5 @@ class StateStore:
                     self.flush()
                 except Exception as error:
                     logging.warning("Фоновое сохранение не удалось: %s", error)
-
         self._thread = threading.Thread(target=loop, daemon=True)
         self._thread.start()
