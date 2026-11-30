@@ -3,6 +3,7 @@ import os
 import sqlite3
 from abc import ABC, abstractmethod
 import requests
+from cryptography.fernet import Fernet, InvalidToken
 import config
 class Database(ABC):
     @abstractmethod
@@ -109,15 +110,37 @@ class SiteDatabase(Database):
             timeout=20,
         )
         response.raise_for_status()
+class EncryptedDatabase(Database):
+    def __init__(self, inner, key):
+        self.inner = inner
+        self.cipher = Fernet(key.encode())
+    def load(self):
+        payload = self.inner.load()
+        if not isinstance(payload, dict) or "data" not in payload:
+            return payload
+        try:
+            raw = self.cipher.decrypt(str(payload["data"]).encode())
+            data = json.loads(raw.decode("utf-8"))
+        except (InvalidToken, ValueError, TypeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+    def save(self, data):
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        token = self.cipher.encrypt(raw).decode("utf-8")
+        self.inner.save({"v": 1, "data": token})
 def create_database():
     backend = (config.DB_BACKEND or "sqlite").strip().lower()
     if backend == "memory":
-        return MemoryDatabase()
-    if backend == "json":
-        return JsonDatabase(config.DB_PATH)
-    if backend == "site":
-        return SiteDatabase(config.SITE_API_URL, config.STATE_TOKEN, config.DB_PATH + ".cache.json")
-    if backend == "custom":
+        database = MemoryDatabase()
+    elif backend == "json":
+        database = JsonDatabase(config.DB_PATH)
+    elif backend == "site":
+        database = SiteDatabase(config.SITE_API_URL, config.STATE_TOKEN, config.DB_PATH + ".cache.json")
+    elif backend == "custom":
         from custom_db import CustomDatabase
-        return CustomDatabase()
-    return SqliteDatabase(config.DB_PATH)
+        database = CustomDatabase()
+    else:
+        database = SqliteDatabase(config.DB_PATH)
+    if config.DB_KEY:
+        return EncryptedDatabase(database, config.DB_KEY)
+    return database

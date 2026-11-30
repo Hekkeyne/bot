@@ -45,6 +45,64 @@ def normalize(data):
     except (TypeError, ValueError):
         result["next_sub_id"] = highest + 1
     return result
+def sanitize_group_mode(data):
+    changed = False
+    subscriptions = data.get("subscriptions") or []
+    keep = []
+    private_chats = set()
+    for sub in subscriptions:
+        chat_id = int(sub.get("chat_id") or 0)
+        if chat_id >= 0:
+            private_chats.add(chat_id)
+            changed = True
+            continue
+        if sub.get("created_by") is not None:
+            sub["created_by"] = None
+            changed = True
+        if "chat_title" in sub:
+            sub.pop("chat_title", None)
+            changed = True
+        keep.append(sub)
+    if changed:
+        data["subscriptions"] = keep
+    if private_chats:
+        settings = data.get("settings") or {}
+        sent = data.get("sent") or {}
+        for chat_id in private_chats:
+            prefix = "%s:" % chat_id
+            for key in list(settings.keys()):
+                if key.startswith(prefix):
+                    settings.pop(key, None)
+                    changed = True
+            for key in list(sent.keys()):
+                if key.startswith(prefix):
+                    sent.pop(key, None)
+                    changed = True
+    messages = data.get("messages") or {}
+    for key in list(messages.keys()):
+        if not key.endswith(":0"):
+            messages.pop(key, None)
+            changed = True
+    return changed
+def prune_state(data):
+    changed = False
+    cutoff = datetime.date.today() - datetime.timedelta(days=90)
+    sent = data.get("sent") or {}
+    for key in list(sent.keys()):
+        day = key.rsplit(":", 1)[-1]
+        try:
+            if datetime.date.fromisoformat(day) < cutoff:
+                sent.pop(key, None)
+                changed = True
+        except ValueError:
+            pass
+    messages = data.get("messages") or {}
+    extra = len(messages) - 500
+    if extra > 0:
+        for key in list(messages.keys())[:extra]:
+            messages.pop(key, None)
+            changed = True
+    return changed
 def now_stamp():
     return datetime.datetime.now(TZ).isoformat()
 def send_key(chat_id, thread_id, day):
@@ -66,6 +124,10 @@ class StateStore:
                 return
             try:
                 self.data = normalize(self.database.load())
+                if not config.ALLOW_PRIVATE and sanitize_group_mode(self.data):
+                    self.dirty = True
+                if prune_state(self.data):
+                    self.dirty = True
             except Exception as error:
                 logging.warning("Хранилище не загружено: %s", error)
             self.loaded = True
@@ -102,15 +164,23 @@ def set_wake_callback(callback):
 class DatabaseManager:
     def __init__(self):
         STORE.ensure_loaded()
+    def _message_key(self, chat_id, user_id):
+        if config.ALLOW_PRIVATE:
+            return "%s:%s" % (chat_id, user_id)
+        return "%s:0" % chat_id
     def save_message(self, chat_id, user_id, message_id):
+        if not config.ALLOW_PRIVATE and int(chat_id) > 0:
+            return
         with STORE.lock:
             messages = STORE.data["messages"]
-            messages["%s:%s" % (chat_id, user_id)] = message_id
-            self._trim(messages, 2000)
+            messages[self._message_key(chat_id, user_id)] = message_id
+            self._trim(messages, 500)
             STORE.dirty = True
     def get_last_message(self, chat_id, user_id):
+        if not config.ALLOW_PRIVATE and int(chat_id) > 0:
+            return None
         with STORE.lock:
-            return STORE.data["messages"].get("%s:%s" % (chat_id, user_id))
+            return STORE.data["messages"].get(self._message_key(chat_id, user_id))
     def save_auto_message(self, chat_id, thread_id, message_id):
         self.save_message(chat_id, "auto:%s" % int(thread_id or 0), message_id)
     def get_last_auto_message(self, chat_id, thread_id):
@@ -135,16 +205,16 @@ class DatabaseManager:
                     "group_id": None,
                     "group_name": None,
                     "auto_enabled": 0,
-                    "created_by": user_id,
+                    "created_by": user_id if config.ALLOW_PRIVATE else None,
                     "updated_at": now_stamp(),
                 }
                 STORE.data["next_sub_id"] += 1
                 STORE.data["subscriptions"].append(sub)
             sub["group_id"] = group_id
             sub["group_name"] = group_name
-            if user_id is not None:
+            if config.ALLOW_PRIVATE and user_id is not None:
                 sub["created_by"] = user_id
-            if chat_title:
+            if config.ALLOW_PRIVATE and chat_title:
                 sub["chat_title"] = chat_title
             sub["updated_at"] = now_stamp()
             STORE.dirty = True
@@ -182,6 +252,14 @@ class DatabaseManager:
                 dict(sub)
                 for sub in STORE.data["subscriptions"]
                 if sub.get("auto_enabled") and sub.get("group_id")
+                and (config.ALLOW_PRIVATE or int(sub.get("chat_id") or 0) < 0)
+            ]
+    def get_all_group_subscriptions(self):
+        with STORE.lock:
+            return [
+                dict(sub)
+                for sub in STORE.data["subscriptions"]
+                if int(sub.get("chat_id") or 0) < 0
             ]
     def get_subscriptions_by(self, user_id):
         with STORE.lock:
@@ -226,8 +304,50 @@ class DatabaseManager:
         with STORE.lock:
             sent = STORE.data["sent"]
             sent[send_key(chat_id, thread_id, day)] = now_stamp()
-            self._trim(sent, 1000)
+            self._trim(sent, 500)
             STORE.dirty = True
+    def delete_user_data(self, user_id):
+        user_id = int(user_id)
+        removed_subs = 0
+        removed_settings = 0
+        removed_messages = 0
+        removed_sent = 0
+        with STORE.lock:
+            subscriptions = STORE.data["subscriptions"]
+            targets = [sub for sub in subscriptions if int(sub.get("created_by") or 0) == user_id]
+            for sub in targets:
+                chat_id = sub.get("chat_id")
+                thread_id = int(sub.get("thread_id") or 0)
+                subscriptions.remove(sub)
+                removed_subs += 1
+                settings_key = "%s:%s" % (chat_id, thread_id)
+                if STORE.data["settings"].pop(settings_key, None) is not None:
+                    removed_settings += 1
+                sent_prefix = "%s:%s:" % (chat_id, thread_id)
+                for key in list(STORE.data["sent"].keys()):
+                    if key.startswith(sent_prefix):
+                        STORE.data["sent"].pop(key, None)
+                        removed_sent += 1
+                chat_prefix = "%s:" % chat_id
+                for key in list(STORE.data["messages"].keys()):
+                    if key.startswith(chat_prefix):
+                        STORE.data["messages"].pop(key, None)
+                        removed_messages += 1
+            private_settings = "%s:0" % user_id
+            if STORE.data["settings"].pop(private_settings, None) is not None:
+                removed_settings += 1
+            suffix = ":%s" % user_id
+            for key in list(STORE.data["messages"].keys()):
+                if key.endswith(suffix):
+                    STORE.data["messages"].pop(key, None)
+                    removed_messages += 1
+            STORE.dirty = True
+        return {
+            "subscriptions": removed_subs,
+            "settings": removed_settings,
+            "messages": removed_messages,
+            "sent": removed_sent,
+        }
     def _trim(self, mapping, limit):
         extra = len(mapping) - limit
         if extra > 0:

@@ -7,7 +7,8 @@ import threading
 import time
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.error import BadRequest, Forbidden
-from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
+from telegram.ext import Application, ApplicationHandlerStop, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, TypeHandler, filters
+import config
 import admin_changes as ac
 import render as rn
 import schedule_source as ss
@@ -241,6 +242,31 @@ def dest_key(update):
     if message is not None and getattr(message, "is_topic_message", False):
         thread_id = message.message_thread_id or 0
     return chat_id, thread_id
+def is_admin_chat(update):
+    return bool(config.ADMIN_CHAT_ID) and update.effective_chat is not None and int(update.effective_chat.id) == int(config.ADMIN_CHAT_ID)
+async def private_gate(update, context):
+    if config.ALLOW_PRIVATE:
+        return
+    chat = update.effective_chat
+    if chat is None or chat.type != "private" or is_admin_chat(update):
+        return
+    text = ("В данный момент я не могу работать с личными аккаунтами пользователей. "
+            "Можно продолжить в групповом чате или на сайте " + SITE_URL)
+    if update.callback_query:
+        await update.callback_query.answer(text, show_alert=True)
+    elif update.message:
+        await update.message.reply_text(text, disable_web_page_preview=True)
+    raise ApplicationHandlerStop
+async def group_size_ok(bot, chat_id):
+    if config.ALLOW_PRIVATE or int(chat_id) >= 0:
+        return True, ""
+    try:
+        count = await bot.get_chat_member_count(chat_id)
+    except Exception:
+        return False, "Не удалось проверить число участников чата. Попробуйте позже."
+    if count < config.GROUP_MIN_MEMBERS:
+        return False, "В этом чате слишком мало участников. Добавьте бота в чат с большим числом участников."
+    return True, ""
 def kras_today():
     return datetime.datetime.now(KRASNOYARSK_TZ).date()
 def monday_of_week():
@@ -494,6 +520,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/sendnow N - принудительно отправить по номеру из /autosends\n"
         "/settings - формат, светлая или тёмная тема и картинка\n"
         "/theme_qr - импорт своей темы по QR из настроек сайта\n"
+        + ("/delete_me - удалить свои данные\n" if config.ALLOW_PRIVATE else "")
         + FOOTER_LINK
     )
     msg = await update.message.reply_text(text, parse_mode='HTML')
@@ -622,6 +649,11 @@ def describe_place(sub):
 async def apply_group(update, chat_id, thread_id, query):
     manager = DatabaseManager()
     user_id = update.effective_user.id
+    ok, reason = await group_size_ok(update.get_bot(), chat_id)
+    if not ok:
+        msg = await update.message.reply_text(reason)
+        manager.save_message(chat_id, user_id, msg.message_id)
+        return
     try:
         exact, matches = ss.find_group(query)
     except ss.ScheduleError as exc:
@@ -804,7 +836,11 @@ async def setchat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @with_cleanup
 async def autosends_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     manager = DatabaseManager()
-    subs = manager.get_subscriptions_by(update.effective_user.id)
+    if not config.ALLOW_PRIVATE and not is_admin_chat(update):
+        await update.message.reply_text("Команда доступна только администратору.")
+        return
+    subs = (manager.get_all_group_subscriptions() if not config.ALLOW_PRIVATE
+            else manager.get_subscriptions_by(update.effective_user.id))
     if not subs:
         text = ("Автоотправок нет.\n"
                 "Задайте группу командой <code>/group БПА24-01</code>, "
@@ -826,8 +862,12 @@ async def disable_auto_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     manager = DatabaseManager()
     user_id = update.effective_user.id
     if context.args and context.args[0].isdigit():
+        if not config.ALLOW_PRIVATE and not is_admin_chat(update):
+            await update.message.reply_text("Команда доступна только администратору.")
+            return
         sub = manager.get_subscription_by_id(int(context.args[0]))
-        if not sub or sub.get("created_by") != user_id:
+        allowed = sub and (not config.ALLOW_PRIVATE or sub.get("created_by") == user_id)
+        if not allowed:
             text = ("Автоотправка с таким номером не найдена.\n"
                     "Список: <code>/autosends</code>" + FOOTER_LINK)
         else:
@@ -871,6 +911,9 @@ async def send_text_to_subs(context, subs, text_to_send):
 async def sendtext_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     manager = DatabaseManager()
+    if not config.ALLOW_PRIVATE and not is_admin_chat(update):
+        await update.message.reply_text("Команда доступна только администратору.")
+        return
     args = list(context.args)
     ids = parse_id_list(args[0]) if args else None
     if not ids or len(args) < 2:
@@ -886,7 +929,7 @@ async def sendtext_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     subs = []
     for sub_id in ids:
         sub = manager.get_subscription_by_id(sub_id)
-        if sub and sub.get("created_by") == user_id:
+        if sub and (not config.ALLOW_PRIVATE or sub.get("created_by") == user_id):
             subs.append(sub)
     if not subs:
         msg = await update.message.reply_text(
@@ -908,6 +951,9 @@ async def sendtext_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def sendall_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     manager = DatabaseManager()
+    if not config.ALLOW_PRIVATE and not is_admin_chat(update):
+        await update.message.reply_text("Команда доступна только администратору.")
+        return
     if not context.args:
         msg = await update.message.reply_text(
             "Укажите текст: <code>/sendall Занятие перенесено на 15:00</code>" + FOOTER_LINK,
@@ -915,7 +961,8 @@ async def sendall_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         manager.save_message(update.effective_chat.id, user_id, msg.message_id)
         return
-    subs = manager.get_subscriptions_by(user_id)
+    subs = (manager.get_all_group_subscriptions() if not config.ALLOW_PRIVATE
+            else manager.get_subscriptions_by(user_id))
     if not subs:
         msg = await update.message.reply_text(
             "Вы ещё не настроили ни одного чата." + FOOTER_LINK,
@@ -935,6 +982,9 @@ async def sendall_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def sendnow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     manager = DatabaseManager()
     user_id = update.effective_user.id
+    if not config.ALLOW_PRIVATE and not is_admin_chat(update):
+        await update.message.reply_text("Команда доступна только администратору.")
+        return
     args = list(context.args)
     if not args or not args[0].isdigit():
         msg = await update.message.reply_text(
@@ -945,7 +995,8 @@ async def sendnow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         manager.save_message(update.effective_chat.id, user_id, msg.message_id)
         return
     sub = manager.get_subscription_by_id(int(args[0]))
-    if not sub or sub.get("created_by") != user_id:
+    allowed = sub and (not config.ALLOW_PRIVATE or sub.get("created_by") == user_id)
+    if not allowed:
         msg = await update.message.reply_text(
             "Автоотправка с таким номером не найдена.\n"
             "Список: <code>/autosends</code>" + FOOTER_LINK, parse_mode='HTML')
@@ -1264,6 +1315,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text("Группа не найдена. Напишите название точнее.")
             return
         title = getattr(query.message.chat, "title", None)
+        ok, reason = await group_size_ok(context.bot, chat_id)
+        if not ok:
+            await query.answer(reason, show_alert=True)
+            return
         manager.set_group(chat_id, thread_id, exact["id"], exact["name"], query.from_user.id, title)
         PENDING_GROUP.pop((chat_id, thread_id), None)
         schedule = get_schedule_or_none(exact["id"])
@@ -1585,13 +1640,36 @@ def format_week(schedule, sub, today, kind=None):
         text += "\n"
     text += f"Неделя: {ss.week_number_for(today, schedule)}-я"
     return text + group_link(sub.get("group_id"), sub.get("group_name"))
+async def delete_me_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    manager = DatabaseManager()
+    if not config.ALLOW_PRIVATE:
+        await update.message.reply_text("В групповом режиме персональные данные не хранятся.")
+        return
+    user_id = update.effective_user.id
+    confirmed = bool(context.args) and context.args[0].lower() in ("confirm", "подтвердить")
+    if not confirmed:
+        text = ("<b>Удаление данных</b>\n\n"
+                "Будут удалены ваши подписки, настройки, автоотправка и служебные записи.\n"
+                "Отправьте <code>/delete_me confirm</code>, чтобы подтвердить.")
+        await update.message.reply_text(text, parse_mode="HTML")
+        return
+    result = manager.delete_user_data(user_id)
+    text = ("<b>Данные удалены</b>\n\n"
+            f"Подписок: {result['subscriptions']}\n"
+            f"Настроек: {result['settings']}\n"
+            f"Служебных записей: {result['messages']}\n"
+            f"Отметок отправки: {result['sent']}")
+    await update.message.reply_text(text, parse_mode="HTML")
 def main():
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
         handlers=[logging.StreamHandler()]
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_handler(TypeHandler(Update, private_gate), group=-1)
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("group", group_cmd))
     app.add_handler(CommandHandler("status", status_cmd))
@@ -1611,6 +1689,7 @@ def main():
     app.add_handler(CommandHandler("nearexam", nearexam_cmd))
     app.add_handler(CommandHandler("consults", consults_cmd))
     app.add_handler(CommandHandler("prep", prep_cmd))
+    app.add_handler(CommandHandler("delete_me", delete_me_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, photo_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, group_text_handler))
