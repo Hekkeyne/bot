@@ -204,13 +204,14 @@ class DatabaseManager:
                     "id": STORE.data["next_sub_id"],
                     "chat_id": chat_id,
                     "thread_id": thread_id or 0,
-                    "chat_title": chat_title,
                     "group_id": None,
                     "group_name": None,
                     "auto_enabled": 0,
                     "created_by": user_id if config.ALLOW_PRIVATE else None,
                     "updated_at": now_stamp(),
                 }
+                if config.ALLOW_PRIVATE and chat_title:
+                    sub["chat_title"] = chat_title
                 STORE.data["next_sub_id"] += 1
                 STORE.data["subscriptions"].append(sub)
             sub["group_id"] = group_id
