@@ -115,6 +115,7 @@ class StateStore:
         self.data = empty_state()
         self.dirty = False
         self.loaded = False
+        self.read_only = False
         self._thread = None
     def ensure_loaded(self):
         if self.loaded:
@@ -133,6 +134,8 @@ class StateStore:
             self.loaded = True
             self._start_flusher()
     def flush(self, force=False):
+        if self.read_only:
+            return
         with self.lock:
             if not self.dirty and not force:
                 return
