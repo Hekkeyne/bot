@@ -614,17 +614,11 @@ async def week_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                       keyboard=week_keyboard())
     manager.save_message(chat_id, update.effective_user.id, message.message_id)
 def describe_place(sub):
-    chat_id = sub["chat_id"]
-    thread_id = sub.get("thread_id") or 0
-    if chat_id > 0:
-        where = "ЛС"
-    elif sub.get("chat_title"):
-        where = "«%s»" % sub["chat_title"]
-    else:
-        where = "чат %s" % chat_id
-    if thread_id:
-        where += ", топик %s" % thread_id
-    return where
+    if sub["chat_id"] > 0:
+        return "ЛС"
+    if sub.get("chat_title"):
+        return "«%s»" % sub["chat_title"]
+    return "группа"
 async def apply_group(update, chat_id, thread_id, query):
     manager = DatabaseManager()
     user_id = update.effective_user.id
@@ -788,41 +782,25 @@ async def settings_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def setchat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     manager = DatabaseManager()
     sender_id = update.effective_user.id
-    if context.args:
-        if not context.args[0].lstrip('-').isdigit():
-            msg = await update.message.reply_text(
-                "Укажите chat_id числом: <code>/setchat -1001234567890 [thread_id]</code>" + FOOTER_LINK,
-                parse_mode='HTML')
-            manager.save_message(update.effective_chat.id, sender_id, msg.message_id)
-            return
-        target_chat = int(context.args[0])
-        target_thread = int(context.args[1]) if len(context.args) > 1 and context.args[1].isdigit() else 0
-    else:
-        target_chat, target_thread = dest_key(update)
+    target_chat, target_thread = dest_key(update)
     sub = manager.get_subscription(target_chat, target_thread)
     if not sub or not sub.get("group_id"):
-        if (target_chat, target_thread) == dest_key(update):
-            PENDING_GROUP[(target_chat, target_thread)] = time.time()
-            hint = "Сначала пришлите название группы, например <code>БПА24-01</code>."
-        else:
-            hint = ("Для этого чата группа не задана. Задайте её там командой "
-                    "<code>/group БПА24-01</code> и повторите /setchat.")
+        PENDING_GROUP[(target_chat, target_thread)] = time.time()
+        hint = "Сначала пришлите название группы, например <code>БПА24-01</code>."
         msg = await update.message.reply_text(
             "<b>Автоотправка не включена</b>\n\n" + hint + FOOTER_LINK, parse_mode='HTML')
-        manager.save_message(update.effective_chat.id, sender_id, msg.message_id)
+        manager.save_message(target_chat, sender_id, msg.message_id)
         return
-    thread_info = f"\nТопик: <code>{target_thread}</code>" if target_thread else ""
     rows = [[
-        InlineKeyboardButton("Картинкой", callback_data="sc|photo|%s|%s" % (target_chat, target_thread)),
-        InlineKeyboardButton("Текстом", callback_data="sc|text|%s|%s" % (target_chat, target_thread))
+        InlineKeyboardButton("Картинкой", callback_data="sc|photo|%s" % sub["id"]),
+        InlineKeyboardButton("Текстом", callback_data="sc|text|%s" % sub["id"])
     ]]
     msg = await update.message.reply_text(
         f"<b>Автоотправка</b>\n\n"
-        f"Чат: <code>{target_chat}</code>{thread_info}\n"
         f"Группа: <code>{esc(sub['group_name'])}</code>\n\n"
         f"Как присылать расписание после последней ленты?",
         parse_mode='HTML', reply_markup=InlineKeyboardMarkup(rows))
-    manager.save_message(update.effective_chat.id, sender_id, msg.message_id)
+    manager.save_message(target_chat, sender_id, msg.message_id)
 @with_cleanup
 async def autosends_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     manager = DatabaseManager()
@@ -885,7 +863,7 @@ async def send_text_to_subs(context, subs, text_to_send):
             await context.bot.send_message(**kwargs)
             sent += 1
         except Exception as e:
-            logging.warning("Не удалось отправить в чат %s: %s", sub["chat_id"], e)
+            logging.warning("Не удалось отправить сообщение: %s", e)
             failed += 1
         await asyncio.sleep(1)
     return sent, failed
@@ -994,10 +972,9 @@ async def sendnow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as error:
         await reply_plain(update, manager, "Ошибка отправки: " + esc(type(error).__name__ + ": " + str(error)))
         return
-    thread_info = " (топик %s)" % sub["thread_id"] if sub.get("thread_id") else ""
     await reply_plain(update, manager,
-                      "Отправлено в чат %s%s за %s.\nГруппа: %s" % (
-                          sub["chat_id"], thread_info, target.strftime("%d.%m.%Y"),
+                      "Отправлено за %s.\nГруппа: %s" % (
+                          target.strftime("%d.%m.%Y"),
                           esc(sub.get("group_name") or "")))
 @with_cleanup
 async def exams_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1198,17 +1175,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_id = query.from_user.id if query.from_user else 0
         manager.save_message(chat_id, user_id, message.message_id)
         return
-    if parts[0] == "sc" and len(parts) >= 4:
+    if parts[0] == "sc" and len(parts) >= 3:
         fmt = parts[1]
         if fmt not in FORMATS:
             return
         try:
-            target_chat = int(parts[2])
-            target_thread = int(parts[3])
+            sub_id = int(parts[2])
         except ValueError:
             return
         manager = DatabaseManager()
-        sub = manager.get_subscription(target_chat, target_thread)
+        sub = manager.get_subscription_by_id(sub_id)
         if not sub or not sub.get("group_id"):
             try:
                 await query.edit_message_text("Для этого чата группа не задана.")
@@ -1221,13 +1197,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except BadRequest:
                 pass
             return
+        target_chat = sub["chat_id"]
+        target_thread = sub.get("thread_id") or 0
         manager.set_setting(target_chat, target_thread, "format", fmt)
         manager.set_auto(target_chat, target_thread, True)
-        thread_info = f"\nТопик: <code>{target_thread}</code>" if target_thread else ""
         try:
             await query.edit_message_text(
                 f"<b>Автоотправка включена</b>\n\n"
-                f"Чат: <code>{target_chat}</code>{thread_info}\n"
                 f"Группа: <code>{esc(sub['group_name'])}</code>\n"
                 f"Формат: {FORMATS[fmt]}\n"
                 f"Отправка: после последней ленты бот присылает расписание на завтра\n"
@@ -1383,13 +1359,12 @@ async def auto_send_pass(app: Application, force=False):
                 try:
                     await send_schedule_to(app.bot, sub, schedule, tomorrow)
                     manager.mark_sent(sub["chat_id"], sub.get("thread_id"), target)
-                    thread_info = " (топик %s)" % sub["thread_id"] if sub.get("thread_id") else ""
-                    logging.info("Автоотправка: отправлено в чат %s%s", sub["chat_id"], thread_info)
+                    logging.info("Автоотправка: отправлено")
                 except Forbidden:
-                    logging.warning("Автоотправка: бот заблокирован в чате %s, выключаем", sub["chat_id"])
+                    logging.warning("Автоотправка: бот заблокирован, выключаем")
                     manager.set_auto(sub["chat_id"], sub.get("thread_id"), False)
                 except BadRequest as e:
-                    logging.warning("Автоотправка: ошибка отправки в чат %s: %s", sub["chat_id"], e)
+                    logging.warning("Автоотправка: ошибка отправки: %s", e)
                     retry_at = now + datetime.timedelta(minutes=5)
                 except Exception as e:
                     logging.error("Автоотправка: неожиданная ошибка %s: %s", type(e).__name__, e)
