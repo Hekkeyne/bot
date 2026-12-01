@@ -6,7 +6,6 @@ import time
 import config
 import db
 TZ = config.TZ
-# ФИО преподавателей живут только в памяти процесса и никогда не пишутся в state.
 _TEACHER_NAMES = {}
 _TEACHER_NAMES_LOCK = threading.Lock()
 def empty_state():
@@ -299,8 +298,6 @@ class DatabaseManager:
         if changed:
             _WAKE()
     def save_teacher(self, teacher_id, name):
-        # ФИО преподавателей не храним в постоянном состоянии: только в памяти
-        # процесса, чтобы кэш на диске/в облаке оставался без персональных данных.
         with _TEACHER_NAMES_LOCK:
             _TEACHER_NAMES[str(teacher_id)] = str(name)
             while len(_TEACHER_NAMES) > 500:
