@@ -6,6 +6,9 @@ import time
 import config
 import db
 TZ = config.TZ
+# ФИО преподавателей живут только в памяти процесса и никогда не пишутся в state.
+_TEACHER_NAMES = {}
+_TEACHER_NAMES_LOCK = threading.Lock()
 def empty_state():
     return {
         "subscriptions": [],
@@ -86,6 +89,9 @@ def sanitize_group_mode(data):
     return changed
 def prune_state(data):
     changed = False
+    if data.get("teachers"):
+        data["teachers"] = {}
+        changed = True
     cutoff = datetime.date.today() - datetime.timedelta(days=90)
     sent = data.get("sent") or {}
     for key in list(sent.keys()):
@@ -293,14 +299,15 @@ class DatabaseManager:
         if changed:
             _WAKE()
     def save_teacher(self, teacher_id, name):
-        with STORE.lock:
-            teachers = STORE.data["teachers"]
-            teachers[str(teacher_id)] = name
-            self._trim(teachers, 500)
-            STORE.dirty = True
+        # ФИО преподавателей не храним в постоянном состоянии: только в памяти
+        # процесса, чтобы кэш на диске/в облаке оставался без персональных данных.
+        with _TEACHER_NAMES_LOCK:
+            _TEACHER_NAMES[str(teacher_id)] = str(name)
+            while len(_TEACHER_NAMES) > 500:
+                _TEACHER_NAMES.pop(next(iter(_TEACHER_NAMES)))
     def get_teacher(self, teacher_id):
-        with STORE.lock:
-            return STORE.data["teachers"].get(str(teacher_id))
+        with _TEACHER_NAMES_LOCK:
+            return _TEACHER_NAMES.get(str(teacher_id))
     def was_sent(self, chat_id, thread_id, day):
         with STORE.lock:
             return send_key(chat_id, thread_id, day) in STORE.data["sent"]
