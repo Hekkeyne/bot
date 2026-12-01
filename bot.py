@@ -1409,7 +1409,7 @@ async def auto_send_pass(app: Application, force=False):
         target = tomorrow.isoformat()
         if not manager.was_sent(sub["chat_id"], sub.get("thread_id"), target):
             trigger = publish_trigger(schedule, today)
-            ready = force or (trigger and now >= trigger)
+            ready = bool(trigger and now >= trigger)
             if ready:
                 try:
                     await send_schedule_to(app.bot, sub, schedule, tomorrow)
